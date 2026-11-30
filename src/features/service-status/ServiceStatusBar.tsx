@@ -6,7 +6,7 @@ interface ServiceStatusBarProps {
   serviceStatus: ServiceStatus | null;
 }
 
-const SEVERITY_STYLE: Record<
+export const SEVERITY_STYLE: Record<
   ServiceStatus["severity"],
   { border: string; accent: string; icon: typeof Info }
 > = {
@@ -46,8 +46,7 @@ export function ServiceStatusBar({ serviceStatus }: ServiceStatusBarProps) {
 
   return (
     <div
-      role="status"
-      className={`app-material pointer-events-auto flex max-w-full items-start gap-2 border py-2.5 pl-3 pr-14 text-sm font-medium text-rail-text sm:px-3 ${
+      className={`app-material pointer-events-auto flex max-w-full items-start gap-2 border px-3 py-2.5 text-sm font-medium text-rail-text ${
         normal ? "self-start rounded-2xl" : "w-full rounded-2xl"
       } ${style.border}`}
     >

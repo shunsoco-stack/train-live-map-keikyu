@@ -81,6 +81,53 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(140%);
 }
 
+/*
+ * 地図の上に重ねる演出は transform と opacity だけで動かし、
+ * 地図コンテナの寸法は変えない。
+ */
+.train-dashboard {
+  --app-header-status-height: 3.75rem;
+}
+
+.app-header-status,
+.app-map-top-overlay,
+.service-status-footer,
+.service-status-list,
+.train-dashboard .maplibregl-ctrl-top-right {
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-header-status,
+.service-status-footer,
+.service-status-list {
+  transition-property: transform, opacity;
+}
+
+.app-header-status[data-compact="true"] {
+  opacity: 0;
+  transform: translateY(-100%);
+}
+
+[data-header-compact="true"] .app-map-top-overlay,
+[data-header-compact="true"] .maplibregl-ctrl-top-right {
+  transform: translateY(calc(-1 * var(--app-header-status-height)));
+}
+
+.service-status-footer[data-visible="false"],
+.service-status-list[data-expanded="false"] {
+  opacity: 0;
+  transform: translateY(0.75rem);
+}
+
+.service-status-list[data-expanded="false"] * {
+  pointer-events: none !important;
+}
+
+.service-status-footer[data-reduced-motion="true"],
+.service-status-footer[data-reduced-motion="true"] .service-status-list {
+  transition: none;
+}
+
 .map-control-dock {
   border: 1px solid rgba(120, 85, 94, 0.2);
   border-radius: 1.35rem;
@@ -308,11 +355,8 @@ body {
   animation: scrim-enter 160ms ease-out both;
 }
 
+/* 位置は TrainDashboard の下部スタック(運行情報・操作ドックの上)で決める。 */
 .browser-guidance-card {
-  position: absolute;
-  right: max(0.75rem, env(safe-area-inset-right, 0px));
-  bottom: calc(8.5rem + env(safe-area-inset-bottom, 0px));
-  left: max(0.75rem, env(safe-area-inset-left, 0px));
   max-width: 28rem;
   margin-inline: auto;
   animation: guidance-card-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -344,7 +388,7 @@ body {
 
 /* MapLibre の操作もアプリと同じ素材・タップ寸法へ揃える。 */
 .maplibregl-ctrl-top-right {
-  top: 3.75rem !important;
+  top: calc(var(--app-header-status-height, 3rem) + 0.75rem) !important;
   right: max(0.5rem, env(safe-area-inset-right, 0px)) !important;
 }
 
@@ -402,6 +446,21 @@ body {
   .train-marker [data-pill] {
     transition-duration: 0.01ms !important;
   }
+
+  /* 縮むヘッダー・運行情報フッターの移動を止め、常に表示位置へ置く。 */
+  .app-header-status,
+  .app-map-top-overlay,
+  .service-status-footer,
+  .service-status-list,
+  .train-dashboard .maplibregl-ctrl-top-right {
+    transition: none !important;
+    transform: none !important;
+  }
+
+  .app-header-status[data-compact="true"],
+  .service-status-footer[data-visible="false"] {
+    opacity: 1;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -443,6 +502,6 @@ body {
 
 @media (max-width: 359px) {
   .maplibregl-ctrl-top-right {
-    top: 3.5rem !important;
+    top: calc(var(--app-header-status-height, 3rem) + 0.5rem) !important;
   }
 }
