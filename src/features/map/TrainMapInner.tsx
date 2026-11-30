@@ -24,7 +24,9 @@ interface TrainMapInnerProps {
   railwayLines: RailwayMapLine[];
   visibleLineIds: ReadonlySet<string>;
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, source?: HTMLElement) => void;
+  /** ユーザー操作によるパン・ズームの開始(true)と終了(false)を通知する。 */
+  onInteractionChange: (interacting: boolean) => void;
   /** 色再計算のための現在時刻(1秒ごとに更新される) */
   now: Date;
 }
@@ -208,6 +210,7 @@ export default function TrainMapInner({
   visibleLineIds,
   selectedId,
   onSelect,
+  onInteractionChange,
   now,
 }: TrainMapInnerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -220,9 +223,11 @@ export default function TrainMapInner({
   const trainSegmentsRef = useRef<Map<string, LngLat[]>>(new Map());
   // 最新の onSelect を参照するための ref(マーカー生成時のクロージャ固定を回避)
   const onSelectRef = useRef(onSelect);
+  const onInteractionChangeRef = useRef(onInteractionChange);
   useEffect(() => {
     onSelectRef.current = onSelect;
-  }, [onSelect]);
+    onInteractionChangeRef.current = onInteractionChange;
+  }, [onSelect, onInteractionChange]);
   const visibleBounds = useMemo(
     () => getVisibleRailwayBounds(railwayLines, visibleLineIds),
     [railwayLines, visibleLineIds],
@@ -246,6 +251,31 @@ export default function TrainMapInner({
     });
     mapRef.current = map;
 
+    let userMoving = false;
+    let boxZoomPending = false;
+    const setUserMoving = (moving: boolean) => {
+      if (userMoving === moving) return;
+      userMoving = moving;
+      onInteractionChangeRef.current(moving);
+    };
+    const handleMoveStart = (event: { originalEvent?: unknown }) => {
+      // 指やマウスでの操作と、路線変更に伴う fitBounds などのカメラ移動を区別する。
+      const userInitiated = Boolean(event.originalEvent) || boxZoomPending;
+      boxZoomPending = false;
+      setUserMoving(userInitiated);
+    };
+    const handleMoveEnd = () => setUserMoving(false);
+    const handleBoxZoomEnd = () => {
+      // Shift+ドラッグの範囲ズームは、直後のカメラ移動に originalEvent が付かない。
+      boxZoomPending = true;
+      queueMicrotask(() => {
+        boxZoomPending = false;
+      });
+    };
+    map.on("movestart", handleMoveStart);
+    map.on("moveend", handleMoveEnd);
+    map.on("boxzoomend", handleBoxZoomEnd);
+
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(
       new maplibregl.AttributionControl({ compact: true }),
@@ -258,6 +288,10 @@ export default function TrainMapInner({
     });
 
     return () => {
+      map.off("movestart", handleMoveStart);
+      map.off("moveend", handleMoveEnd);
+      map.off("boxzoomend", handleBoxZoomEnd);
+      setUserMoving(false);
       map.remove();
       mapRef.current = null;
       loadedRef.current = false;
@@ -513,11 +547,13 @@ export default function TrainMapInner({
       let marker = markers.get(train.id);
       if (!marker) {
         const el = createTrainElement();
-        el.addEventListener("click", () => onSelectRef.current(train.id));
+        // マーカー要素を選択元として渡し、詳細パネルへの FLIP に使う。
+        const select = () => onSelectRef.current(train.id, el);
+        el.addEventListener("click", select);
         el.addEventListener("keydown", (e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            onSelectRef.current(train.id);
+            select();
           }
         });
         marker = new maplibregl.Marker({ element: el, anchor: "center" });

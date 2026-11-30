@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -19,21 +19,126 @@ import {
   trainTypeLabelJa,
 } from "@/lib/trainStatus";
 import { formatTimeJa } from "@/lib/time";
+import { getFlipTransform, type FlipRect } from "@/lib/flip";
 import { StoppedDuration } from "@/features/trains/StoppedDuration";
 import { useNow } from "@/lib/useNow";
 
 interface TrainDetailPanelProps {
   train: TrainLocation | null;
+  /** 選択元(地図マーカー)の矩形。無い場合は通常のシート入場だけを行う。 */
+  firstRect?: FlipRect | null;
   onClose: () => void;
 }
+
+const FLIP_TIMING = {
+  duration: 320,
+  easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+  fill: "both",
+} satisfies KeyframeAnimationOptions;
 
 /**
  * 列車の詳細を表示するパネル。
  * スマホでは画面下から開くボトムシート風に表示する。
  */
-export function TrainDetailPanel({ train, onClose }: TrainDetailPanelProps) {
+export function TrainDetailPanel({
+  train,
+  firstRect,
+  onClose,
+}: TrainDetailPanelProps) {
   const now = useNow(1000);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const identityRef = useRef<HTMLDivElement | null>(null);
+  const consumedRect = useRef<FlipRect | null>(null);
+  const trainId = train?.id ?? null;
+
+  // FLIP: 地図マーカー(First)から、詳細ヘッダーの路線色バッジ+列車番号(Last)へ移す。
+  // AccessibleSheet が子の effect で showModal() した後に測るため useEffect を使う。
+  useEffect(() => {
+    if (!trainId || !firstRect || consumedRect.current === firstRect) return;
+
+    const identity = identityRef.current;
+    const dialog = identity?.closest("dialog");
+    const sheet = identity?.closest<HTMLElement>(".accessible-sheet__surface");
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (
+      !identity ||
+      !dialog?.open ||
+      !sheet ||
+      typeof identity.animate !== "function" ||
+      motion.matches
+    ) {
+      consumedRect.current = firstRect;
+      return;
+    }
+
+    // 通常のシート入場(translate)を外し、表示が落ち着いた位置で共有要素を測る。
+    sheet.style.animationName = "none";
+    const lastRect = identity.getBoundingClientRect();
+    const invert = getFlipTransform(firstRect, lastRect);
+    if (!invert) {
+      consumedRect.current = firstRect;
+      sheet.style.removeProperty("animation-name");
+      return;
+    }
+
+    // シートのスクロール領域の外を通る経路も見えるよう、装飾用の複製をダイアログ直下に重ねる。
+    const preview = identity.cloneNode(true) as HTMLDivElement;
+    preview.setAttribute("aria-hidden", "true");
+    preview.removeAttribute("id");
+    Object.assign(preview.style, {
+      position: "fixed",
+      left: `${lastRect.x}px`,
+      top: `${lastRect.y}px`,
+      width: `${lastRect.width}px`,
+      height: `${lastRect.height}px`,
+      margin: "0",
+      zIndex: "1",
+      pointerEvents: "none",
+      transformOrigin: "top left",
+    });
+    dialog.appendChild(preview);
+    identity.style.opacity = "0";
+
+    const { translateX, translateY, scaleX, scaleY } = invert;
+    const fade = sheet.animate([{ opacity: 0 }, { opacity: 1 }], FLIP_TIMING);
+    const move = preview.animate(
+      [
+        {
+          transform: `translate3d(${translateX}px, ${translateY}px, 0) scale(${scaleX}, ${scaleY})`,
+          opacity: 0.86,
+        },
+        { transform: "translate3d(0, 0, 0) scale(1, 1)", opacity: 1 },
+      ],
+      FLIP_TIMING,
+    );
+
+    // 一度再生した選択元は消費し、データ更新で同じ列車が戻っても再生しない。
+    const frame = window.requestAnimationFrame(() => {
+      consumedRect.current = firstRect;
+    });
+
+    function reveal() {
+      move.removeEventListener("finish", reveal);
+      motion.removeEventListener("change", onMotionChange);
+      move.cancel();
+      fade.cancel();
+      identity?.style.removeProperty("opacity");
+      preview.remove();
+    }
+
+    function onMotionChange(event: MediaQueryListEvent) {
+      if (event.matches) reveal();
+    }
+
+    move.addEventListener("finish", reveal);
+    motion.addEventListener("change", onMotionChange);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      reveal();
+      sheet.style.removeProperty("animation-name");
+    };
+  }, [firstRect, trainId]);
 
   if (!train) return null;
 
@@ -75,15 +180,21 @@ export function TrainDetailPanel({ train, onClose }: TrainDetailPanelProps) {
     >
         {/* ヘッダー */}
         <div className="flex items-start justify-between gap-2 px-4 pt-5">
-          <div className="flex items-center gap-2">
-            <span
-              className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/40 text-white shadow-[0_6px_14px_rgba(72,37,46,0.16)]"
-              style={{ backgroundColor: train.lineColor }}
-              aria-hidden
-            >
-              <TrainFront className="h-5 w-5" />
-            </span>
-            <div className="leading-tight">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div ref={identityRef} className="flex max-w-full items-center gap-2">
+              <span
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-white/40 text-white shadow-[0_6px_14px_rgba(72,37,46,0.16)]"
+                style={{ backgroundColor: train.lineColor }}
+                aria-hidden
+              >
+                <TrainFront className="h-5 w-5" />
+              </span>
+              <p className="truncate text-sm font-extrabold tabular-nums text-rail-text">
+                <span className="sr-only">列車番号 </span>
+                {train.trainNumber}
+              </p>
+            </div>
+            <div className="min-w-0 leading-tight">
               <p className="mb-0.5 flex items-center gap-1.5 text-xs font-semibold text-rail-muted">
                 <span
                   className="h-2.5 w-2.5 rounded-full"
@@ -104,7 +215,7 @@ export function TrainDetailPanel({ train, onClose }: TrainDetailPanelProps) {
             type="button"
             onClick={onClose}
             aria-label="詳細を閉じる"
-            className="pressable flex h-11 w-11 items-center justify-center rounded-full text-rail-muted hover:bg-black/5 focus-visible:outline-none"
+            className="pressable flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-rail-muted hover:bg-black/5 focus-visible:outline-none"
           >
             <X className="h-5 w-5" aria-hidden />
           </button>

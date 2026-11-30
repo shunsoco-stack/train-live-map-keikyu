@@ -30,7 +30,9 @@ interface MapPanelProps {
   railwayLines: RailwayMapLine[];
   visibleLineIds: ReadonlySet<string>;
   selectedId: string | null;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, source?: HTMLElement) => void;
+  /** ユーザーが地図をパン・ズームしている間だけ true を通知する。 */
+  onInteractionChange: (interacting: boolean) => void;
   now: Date;
 }
 

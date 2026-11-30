@@ -1,7 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Loader2, MapPinOff } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Loader2, MapPinOff } from "lucide-react";
 import { NinjaAdMaxSlot } from "@/components/ninja-admax-slot";
 import { AppHeader } from "@/components/AppHeader";
 import { BrowserGuidance } from "@/components/BrowserGuidance";
@@ -12,10 +19,11 @@ import { CommunityReportSheet } from "@/features/community/CommunityReportSheet"
 import { MapPanel } from "@/features/map/MapPanel";
 import { RailwayFilterSheet } from "@/features/railways/RailwayFilterSheet";
 import { useRailwayNetwork } from "@/features/railways/useRailwayNetwork";
-import { ServiceStatusBar } from "@/features/service-status/ServiceStatusBar";
+import { ServiceStatusFooter } from "@/features/service-status/ServiceStatusFooter";
 import { TrainDetailPanel } from "@/features/trains/TrainDetailPanel";
 import { TrainFilterBar } from "@/features/trains/TrainFilterBar";
 import { useTrainData } from "@/features/trains/useTrainData";
+import { isFlipRectVisible, type FlipRect } from "@/lib/flip";
 import { useNow } from "@/lib/useNow";
 import { serviceStatusesForVisibleLines } from "@/lib/serviceStatus";
 import {
@@ -29,6 +37,29 @@ import {
   TRAIN_FILTERS,
   type TrainFilterKey,
 } from "@/lib/trainStatus";
+
+const HEADER_REVEAL_DELAY_MS = 3000;
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function subscribeToReducedMotion(onChange: () => void) {
+  const preference = window.matchMedia(REDUCED_MOTION_QUERY);
+  preference.addEventListener("change", onChange);
+  return () => preference.removeEventListener("change", onChange);
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches;
+}
+
+function serverPrefersReducedMotion() {
+  return false;
+}
+
+interface TrainSelection {
+  id: string;
+  /** FLIP の First。画面外・取得不可・動きを減らす設定では null。 */
+  firstRect: FlipRect | null;
+}
 
 /**
  * アプリ全体を束ねるクライアントコンポーネント。
@@ -55,13 +86,85 @@ export function TrainDashboard() {
   const now = useNow(1000);
 
   const [filter, setFilter] = useState<TrainFilterKey>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [serviceStatusExpanded, setServiceStatusExpanded] = useState(false);
+  const [selection, setSelection] = useState<TrainSelection | null>(null);
+  const selectedId = selection?.id ?? null;
   const [visibleLineIds, setVisibleLineIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [railwaySelectionReady, setRailwaySelectionReady] = useState(false);
   const railwaySelectionInitializedRef = useRef(false);
+  const [headerCompact, setHeaderCompact] = useState(false);
+  const headerRevealTimer = useRef<number | null>(null);
+  const reducedMotion = useSyncExternalStore(
+    subscribeToReducedMotion,
+    prefersReducedMotion,
+    serverPrefersReducedMotion,
+  );
+  const compact = headerCompact && !reducedMotion;
+
+  const clearHeaderRevealTimer = useCallback(() => {
+    if (headerRevealTimer.current === null) return;
+    window.clearTimeout(headerRevealTimer.current);
+    headerRevealTimer.current = null;
+  }, []);
+
+  const revealHeader = useCallback(() => {
+    clearHeaderRevealTimer();
+    setHeaderCompact(false);
+  }, [clearHeaderRevealTimer]);
+
+  // 地図を指やマウスで動かしている間だけヘッダーを縮め、止まって約3秒で戻す。
+  const handleMapInteraction = useCallback(
+    (interacting: boolean) => {
+      clearHeaderRevealTimer();
+      if (!interacting) {
+        headerRevealTimer.current = window.setTimeout(
+          revealHeader,
+          HEADER_REVEAL_DELAY_MS,
+        );
+        return;
+      }
+      // 2段目にフォーカスがある間は、inert でフォーカスを見失わないよう縮めない。
+      if (
+        prefersReducedMotion() ||
+        document.activeElement?.closest(".app-header-status")
+      ) {
+        revealHeader();
+        return;
+      }
+      setHeaderCompact(true);
+    },
+    [clearHeaderRevealTimer, revealHeader],
+  );
+
+  useEffect(() => clearHeaderRevealTimer, [clearHeaderRevealTimer]);
+
+  useEffect(
+    () =>
+      subscribeToReducedMotion(() => {
+        if (prefersReducedMotion()) revealHeader();
+      }),
+    [revealHeader],
+  );
+
+  const selectTrain = useCallback(
+    (id: string, source?: HTMLElement) => {
+      if (id === selectedId) return;
+      const rect =
+        source?.isConnected && !prefersReducedMotion()
+          ? source.getBoundingClientRect()
+          : null;
+      setSelection({
+        id,
+        firstRect:
+          rect &&
+          isFlipRectVisible(rect, window.innerWidth, window.innerHeight)
+            ? rect
+            : null,
+      });
+    },
+    [selectedId],
+  );
 
   useEffect(() => {
     if (railwayLoading || railwaySelectionInitializedRef.current) return;
@@ -128,6 +231,7 @@ export function TrainDashboard() {
     [trainsOnVisibleLines, filter, now],
   );
 
+  // 重大な順に並び、すべて平常なら1件へまとめた運行情報。
   const visibleServiceStatuses = useMemo(
     () =>
       serviceStatusesForVisibleLines(
@@ -141,86 +245,74 @@ export function TrainDashboard() {
     () => trains.find((t) => t.id === selectedId) ?? null,
     [trains, selectedId],
   );
-  const statusCards = useMemo(() => {
-    const abnormal = visibleServiceStatuses.filter(
-      (status) => status.severity !== "normal",
-    );
-    return abnormal.length > 0
-      ? abnormal
-      : visibleServiceStatuses.slice(0, 1);
-  }, [visibleServiceStatuses]);
-  const visibleStatusCards = serviceStatusExpanded
-    ? statusCards
-    : statusCards.slice(0, 1);
-  const hiddenStatusCount = Math.max(
-    0,
-    statusCards.length - visibleStatusCards.length,
-  );
+  // 初回取得が終わってから運行情報フッターを下から出す。
+  const hasStatusData = lastUpdatedAt !== null;
+  const serviceStatusReady = !loading && hasStatusData;
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#ebe6e8]">
+    <div
+      className="train-dashboard flex h-[100dvh] flex-col overflow-hidden bg-[#ebe6e8]"
+      data-header-compact={compact}
+    >
       <AppHeader
         lastUpdatedAt={lastUpdatedAt}
         dataUpdatedAt={dataUpdatedAt}
         source={source}
+        compact={compact}
+        onReveal={revealHeader}
       />
 
-      <main className="relative flex-1">
+      <main className="relative min-h-0 flex-1">
         {/* 地図を画面の主役として、操作面は上下に一枚ずつだけ重ねる。 */}
         <MapPanel
           trains={filteredTrains}
           railwayLines={railwayLines}
           visibleLineIds={visibleLineIds}
           selectedId={selectedId}
-          onSelect={setSelectedId}
+          onSelect={selectTrain}
+          onInteractionChange={handleMapInteraction}
           now={now}
         />
 
-        {/* 上部: 最重要の運行状況と信頼情報だけを表示する。 */}
-        <div className="safe-inline pointer-events-none absolute inset-x-0 top-0 z-10 flex max-h-[42dvh] flex-col gap-2 py-3">
-          <div className="flex flex-col gap-2 overflow-y-auto">
-            {visibleStatusCards.map((status) => (
-              <ServiceStatusBar
-                key={status.lineId}
-                serviceStatus={status}
-              />
-            ))}
-            {statusCards.length > 1 && (
-              <button
-                type="button"
-                onClick={() =>
-                  setServiceStatusExpanded((current) => !current)
-                }
-                className="app-material pressable pointer-events-auto inline-flex min-h-11 self-start items-center gap-1.5 rounded-full border px-3 text-xs font-bold text-rail-text focus-visible:outline-none"
-                aria-expanded={serviceStatusExpanded}
-              >
-                {serviceStatusExpanded
-                  ? "運行情報を閉じる"
-                  : `ほか${hiddenStatusCount}件の運行情報`}
-                {serviceStatusExpanded ? (
-                  <ChevronUp className="h-4 w-4" aria-hidden />
-                ) : (
-                  <ChevronDown className="h-4 w-4" aria-hidden />
-                )}
-              </button>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <div className="app-material pointer-events-auto inline-flex min-h-9 items-center gap-1.5 self-start rounded-full border px-3 text-xs font-bold text-[#6f1830]">
-              <MapPinOff className="h-3.5 w-3.5 text-rail-accent" aria-hidden />
-              <span>品川〜泉岳寺</span>
-              <span className="font-semibold text-rail-muted">対象外・列車非表示</span>
+        {/*
+          上部: 提供範囲と信頼情報だけを表示する。ヘッダー2段目の下に置き、
+          ヘッダーが縮んだときは同じ量だけ transform で上げる。
+          右側は地図のズームボタンと重ならないよう空ける。
+        */}
+        <div className="app-map-top-overlay safe-inline pointer-events-none absolute inset-x-0 top-[var(--app-header-status-height)] z-10">
+          <div className="flex flex-col gap-2 py-3 pr-11">
+            <div className="flex flex-wrap gap-2">
+              <div className="app-material pointer-events-auto inline-flex min-h-9 items-center gap-1.5 self-start rounded-full border px-3 text-xs font-bold text-[#6f1830]">
+                <MapPinOff className="h-3.5 w-3.5 text-rail-accent" aria-hidden />
+                <span>品川〜泉岳寺</span>
+                <span className="font-semibold text-rail-muted">対象外・列車非表示</span>
+              </div>
+              {fallback && (
+                <DataSourceNotice notice={notice} fallback={fallback} />
+              )}
             </div>
-            {fallback && (
-              <DataSourceNotice notice={notice} fallback={fallback} />
-            )}
+            {error && <ErrorNotice message={error} onRetry={refresh} />}
           </div>
-          {error && <ErrorNotice message={error} onRetry={refresh} />}
         </div>
 
-        {/* 下部: 絞り込みと主要操作を一つのコントロールアイランドへ統合。 */}
-        <div className="safe-bottom safe-inline pointer-events-none absolute inset-x-0 bottom-0 z-20 pb-0">
-          <div className="app-material map-control-dock pointer-events-auto mx-auto max-w-lg">
+        {/*
+          下部: 案内カード・運行情報フッター・操作ドックを一つのスタックへ積み、
+          互いに重ならないようにする。広告枠は main の外(下)に置かれる。
+        */}
+        <div className="safe-bottom safe-inline pointer-events-none absolute inset-x-0 bottom-0 z-20 flex max-h-full flex-col gap-2">
+          <BrowserGuidance
+            hideSafariInstallGuidance={loading || selectedTrain !== null}
+          />
+          <div className="mx-auto flex min-h-0 w-full max-w-lg">
+            <ServiceStatusFooter
+              statuses={visibleServiceStatuses}
+              ready={serviceStatusReady}
+              hasStatusData={hasStatusData}
+              reducedMotion={reducedMotion}
+            />
+          </div>
+          {/* 絞り込みと主要操作を一つのコントロールアイランドへ統合。 */}
+          <div className="app-material map-control-dock pointer-events-auto mx-auto w-full max-w-lg shrink-0">
             <TrainFilterBar value={filter} onChange={setFilter} counts={counts} />
             <div className="map-control-divider mt-2 grid grid-cols-2 gap-2 pt-2">
               <CommunityReportSheet
@@ -256,10 +348,6 @@ export function TrainDashboard() {
             </div>
           )}
 
-        <BrowserGuidance
-          hideSafariInstallGuidance={loading || selectedTrain !== null}
-        />
-
         {/* 初回ロード表示 */}
         {loading && (
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/75 backdrop-blur-sm">
@@ -274,7 +362,11 @@ export function TrainDashboard() {
       <NinjaAdMaxSlot />
 
       {/* 詳細ボトムシート */}
-      <TrainDetailPanel train={selectedTrain} onClose={() => setSelectedId(null)} />
+      <TrainDetailPanel
+        train={selectedTrain}
+        firstRect={selection?.firstRect}
+        onClose={() => setSelection(null)}
+      />
     </div>
   );
 }
