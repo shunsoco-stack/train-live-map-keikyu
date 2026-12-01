@@ -55,6 +55,16 @@ bash scripts/set-odpt-token.sh
 
 路線IDは確認結果から決め、名称だけで推測して固定しないでください。
 
+### モバイルのブラウザテスト
+
+```bash
+npx playwright install chromium webkit
+npm run build
+npm run test:e2e
+```
+
+幅390pxのChromiumとWebKitでダッシュボードの復旧動作を確認します。APIの応答はテスト内で再現し、スクリーンショットは `test-results/` に保存します。
+
 ## アーキテクチャ上の境界
 
 UIは具体的なデータプロバイダを参照せず、`trainLocationService` を通して切り替えます。

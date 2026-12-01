@@ -12,27 +12,41 @@ interface RailwayNetworkState {
   lines: RailwayMapLine[];
   options: RailwayFilterOption[];
   loading: boolean;
+  error: boolean;
 }
 
-export function useRailwayNetwork(): RailwayNetworkState {
+interface RailwayNetworkResult extends RailwayNetworkState {
+  retry: () => void;
+}
+
+export function useRailwayNetwork(): RailwayNetworkResult {
   const [state, setState] = useState<RailwayNetworkState>({
     lines: [],
     options: railwayFilterOptions(new Set()),
     loading: true,
+    error: false,
   });
+  const [attempt, setAttempt] = useState(0);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await fetchRailways(signal);
+      if (signal.aborted) return;
       setState({
         lines: response.lines,
         options: response.options,
         loading: false,
+        error: false,
       });
     } catch {
-      if (signal?.aborted) return;
-      setState((previous) => ({ ...previous, loading: false }));
+      if (signal.aborted) return;
+      setState((previous) => ({ ...previous, loading: false, error: true }));
     }
+  }, []);
+
+  const retry = useCallback(() => {
+    setState((previous) => ({ ...previous, loading: true, error: false }));
+    setAttempt((previous) => previous + 1);
   }, []);
 
   useEffect(() => {
@@ -44,9 +58,9 @@ export function useRailwayNetwork(): RailwayNetworkState {
       window.cancelAnimationFrame(frame);
       controller.abort();
     };
-  }, [load]);
+  }, [attempt, load]);
 
-  return state;
+  return { ...state, retry };
 }
 
 export const ALL_RAILWAY_IDS = RAILWAY_CATALOG.map((line) => line.id);

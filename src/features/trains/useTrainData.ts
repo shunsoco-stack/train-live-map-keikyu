@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchServiceStatus, fetchTrains } from "@/lib/apiClient";
 import type { ProviderSource, ServiceStatus, TrainLocation } from "@/types/train";
 
@@ -51,12 +51,20 @@ export function useTrainData(): UseTrainDataResult {
     lastUpdatedAt: null,
     dataUpdatedAt: null,
   });
+  const controllerRef = useRef<AbortController | null>(null);
+  const trainRequests = useRef({ started: 0, applied: 0 });
+  const statusRequests = useRef({ started: 0, applied: 0 });
 
-  const loadTrains = useCallback(async (signal?: AbortSignal) => {
+  const loadTrains = useCallback(async () => {
+    const signal = controllerRef.current?.signal;
+    if (!signal) return;
+
+    const requests = trainRequests.current;
+    const requestId = ++requests.started;
+    let update: Partial<TrainDataState>;
     try {
       const data = await fetchTrains(signal);
-      setState((prev) => ({
-        ...prev,
+      update = {
         trains: data.trains,
         isMock: data.isMock,
         source: data.source,
@@ -66,34 +74,40 @@ export function useTrainData(): UseTrainDataResult {
         error: null,
         lastUpdatedAt: new Date(),
         dataUpdatedAt: new Date(data.dataUpdatedAt),
-      }));
+      };
     } catch (err) {
-      if (signal?.aborted) return;
-      setState((prev) => ({
-        ...prev,
+      update = {
         loading: false,
         error:
           err instanceof Error
             ? err.message
             : "列車情報の取得に失敗しました",
-      }));
+      };
     }
+
+    // Accept slow responses until a newer request has already updated the UI.
+    if (signal.aborted || requestId < requests.applied) return;
+    requests.applied = requestId;
+    setState((previous) => ({ ...previous, ...update }));
   }, []);
 
-  const loadServiceStatus = useCallback(async (signal?: AbortSignal) => {
+  const loadServiceStatus = useCallback(async () => {
+    const signal = controllerRef.current?.signal;
+    if (!signal) return;
+
+    const requests = statusRequests.current;
+    const requestId = ++requests.started;
+    let serviceStatuses: ServiceStatus[];
     try {
       const data = await fetchServiceStatus(signal);
-      setState((prev) => ({
-        ...prev,
-        serviceStatuses: data.serviceStatuses ?? [data.serviceStatus],
-      }));
+      serviceStatuses = data.serviceStatuses ?? [data.serviceStatus];
     } catch {
-      if (signal?.aborted) return;
-      setState((prev) => ({
-        ...prev,
-        serviceStatuses: [],
-      }));
+      serviceStatuses = [];
     }
+
+    if (signal.aborted || requestId < requests.applied) return;
+    requests.applied = requestId;
+    setState((previous) => ({ ...previous, serviceStatuses }));
   }, []);
 
   const refresh = useCallback(() => {
@@ -103,23 +117,24 @@ export function useTrainData(): UseTrainDataResult {
 
   useEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
+    controllerRef.current = controller;
 
     // 初回取得
-    void loadTrains(signal);
-    void loadServiceStatus(signal);
+    void loadTrains();
+    void loadServiceStatus();
 
     // 列車位置のポーリング
     const trainTimer = setInterval(() => {
-      void loadTrains(signal);
+      void loadTrains();
     }, REFRESH_MS);
 
     // 運行情報のポーリング(30秒ごと)
     const statusTimer = setInterval(() => {
-      void loadServiceStatus(signal);
+      void loadServiceStatus();
     }, 30000);
 
     return () => {
+      controllerRef.current = null;
       controller.abort();
       clearInterval(trainTimer);
       clearInterval(statusTimer);

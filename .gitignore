@@ -31,6 +31,7 @@ firebase-debug.*.log
 
 # test output
 coverage/
+/test-results/
 
 # typescript
 *.tsbuildinfo

@@ -82,6 +82,8 @@ export function TrainDashboard() {
     lines: railwayLines,
     options: railwayOptions,
     loading: railwayLoading,
+    error: railwayError,
+    retry: retryRailways,
   } = useRailwayNetwork();
   const now = useNow(1000);
 
@@ -167,7 +169,9 @@ export function TrainDashboard() {
   );
 
   useEffect(() => {
-    if (railwayLoading || railwaySelectionInitializedRef.current) return;
+    if (
+      railwayLoading || railwayError || railwaySelectionInitializedRef.current
+    ) return;
     const availableIds = new Set(
       railwayOptions
         .filter((option) => option.available)
@@ -186,10 +190,6 @@ export function TrainDashboard() {
         availableIds,
         defaultIds,
       });
-      window.localStorage.setItem(
-        SELECTION_DEFAULT_VERSION_KEY,
-        SELECTION_DEFAULT_VERSION,
-      );
     } catch {
       // 保存値が壊れている場合は、各方面の先頭路線で開始する。
     }
@@ -197,19 +197,23 @@ export function TrainDashboard() {
     setVisibleLineIds(next);
     railwaySelectionInitializedRef.current = true;
     setRailwaySelectionReady(true);
-  }, [railwayLoading, railwayOptions]);
+  }, [railwayLoading, railwayError, railwayOptions]);
 
   useEffect(() => {
-    if (!railwaySelectionInitializedRef.current) return;
+    if (!railwaySelectionReady) return;
     try {
       window.localStorage.setItem(
         VISIBLE_LINES_STORAGE_KEY,
         JSON.stringify([...visibleLineIds]),
       );
+      window.localStorage.setItem(
+        SELECTION_DEFAULT_VERSION_KEY,
+        SELECTION_DEFAULT_VERSION,
+      );
     } catch {
       // Storage can be blocked in private or embedded browsing contexts.
     }
-  }, [visibleLineIds]);
+  }, [railwaySelectionReady, visibleLineIds]);
 
   const trainsOnVisibleLines = useMemo(
     () => trains.filter((train) => visibleLineIds.has(train.lineId)),
@@ -280,7 +284,7 @@ export function TrainDashboard() {
           右側は地図のズームボタンと重ならないよう空ける。
         */}
         <div className="app-map-top-overlay safe-inline pointer-events-none absolute inset-x-0 top-[var(--app-header-status-height)] z-10">
-          <div className="flex flex-col gap-2 py-3 pr-11">
+          <div className="flex flex-col gap-2 py-3 pr-14">
             <div className="flex flex-wrap gap-2">
               <div className="app-material pointer-events-auto inline-flex min-h-9 items-center gap-1.5 self-start rounded-full border px-3 text-xs font-bold text-[#6f1830]">
                 <MapPinOff className="h-3.5 w-3.5 text-rail-accent" aria-hidden />
@@ -292,6 +296,12 @@ export function TrainDashboard() {
               )}
             </div>
             {error && <ErrorNotice message={error} onRetry={refresh} />}
+            {railwayError && (
+              <ErrorNotice
+                message="路線情報を取得できませんでした"
+                onRetry={retryRailways}
+              />
+            )}
           </div>
         </div>
 
